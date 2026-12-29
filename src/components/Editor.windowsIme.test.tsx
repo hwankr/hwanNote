@@ -12,7 +12,12 @@ import Editor from "./Editor";
 
 type MovedListener = (event: { payload: { x: number; y: number } }) => void;
 
-const native = vi.hoisted(() => ({ moved: null as MovedListener | null }));
+const native = vi.hoisted(() => {
+  // ProseMirror reads vendor once at import. jsdom reports Apple by default,
+  // enabling Safari's suppression of the first key after compositionend.
+  vi.spyOn(navigator, "vendor", "get").mockReturnValue("Google Inc.");
+  return { moved: null as MovedListener | null };
+});
 
 vi.mock("@tauri-apps/api/core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tauri-apps/api/core")>()),
@@ -100,6 +105,239 @@ describe("Windows IME recovery with the real editor", () => {
   async function advance(milliseconds: number) {
     await act(async () => { await vi.advanceTimersByTimeAsync(milliseconds); });
   }
+
+  function compose(type: "compositionstart" | "compositionupdate" | "compositionend", data: string) {
+    editor.view.dom.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+  }
+
+  async function startKoreanInput() {
+    await mountFocusedEditor();
+    act(() => {
+      editor.commands.setContent("<p>앞부분 뒷부분</p><p>다음 줄</p>");
+      editor.commands.setTextSelection(4);
+      compose("compositionstart", "");
+    });
+    const text = editor.view.dom.querySelector("p")!.firstChild as Text;
+    await act(async () => {
+      text.insertData(3, "한");
+      window.getSelection()!.collapse(text, 4);
+      compose("compositionupdate", "한");
+    });
+    expect(editor.state.selection.from).toBe(5);
+    return text;
+  }
+
+  function moveDomCaretToNextLine() {
+    const next = editor.view.dom.querySelectorAll("p")[1].firstChild!;
+    window.getSelection()!.collapse(next, 0);
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+
+  it.each(["during", "just after", "with Shift after"])("rejects an unsolicited DOM jump to the next line %s composition", async (when) => {
+    const text = await startKoreanInput();
+    act(() => {
+      if (when !== "during") compose("compositionend", "한");
+      if (when === "with Shift after") {
+        editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", shiftKey: true, bubbles: true }));
+      }
+      moveDomCaretToNextLine();
+    });
+    expect(editor.state.selection.from).toBe(5);
+    expect(window.getSelection()?.anchorNode).toBe(text);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    await act(async () => {
+      if (when === "during") compose("compositionend", "한");
+      compose("compositionstart", "");
+      const selection = window.getSelection()!;
+      (selection.focusNode as Text).insertData(selection.focusOffset, "글");
+      selection.collapse(text, 5);
+      compose("compositionend", "글");
+    });
+    expect(editor.getText()).toBe("앞부분한글 뒷부분\n\n다음 줄");
+    expect(editor.state.selection.from).toBe(6);
+    expect(document.activeElement).toBe(editor.view.dom);
+  });
+
+  it("recovers a caret dropped on the page between Korean syllables without a window move", async () => {
+    const text = await startKoreanInput();
+    await act(async () => {
+      compose("compositionend", "한");
+      editor.view.dom.blur();
+      window.getSelection()!.removeAllRanges();
+    });
+    // The next keystroke can arrive before the next animation frame.
+    expect(document.activeElement).toBe(editor.view.dom);
+    expect(window.getSelection()?.anchorNode).toBe(text);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    expect(editor.state.selection.from).toBe(5);
+  });
+
+  it.each(["empty", "outside"])("restores an %s DOM caret even if the editor still has focus", async (where) => {
+    const text = await startKoreanInput();
+    act(() => {
+      compose("compositionend", "한");
+      if (where === "outside") window.getSelection()!.collapse(document.body, 0);
+      else window.getSelection()!.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    expect(window.getSelection()?.anchorNode).toBe(text);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    expect(editor.state.selection.from).toBe(5);
+  });
+
+  it("retains the final composition change when the editor blurs in the same task", async () => {
+    const text = await startKoreanInput();
+    await act(async () => {
+      text.replaceData(3, 1, "할");
+      window.getSelection()!.collapse(text, 4);
+      compose("compositionend", "할");
+      editor.view.dom.blur();
+      window.getSelection()!.removeAllRanges();
+    });
+    await advance(50);
+    expect(editor.getText()).toBe("앞부분할 뒷부분\n\n다음 줄");
+    expect(document.activeElement).toBe(editor.view.dom);
+    expect(window.getSelection()?.anchorNode).toBe(text);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    expect(editor.state.selection.from).toBe(5);
+  });
+
+  it.each(["next line", "missing", "pointer"])("keeps the IME replacement range until beforeinput (%s)", async (reason) => {
+    const text = await startKoreanInput();
+    const selection = window.getSelection()!;
+    const next = editor.view.dom.querySelectorAll("p")[1].firstChild!;
+    await act(async () => {
+      // WebView2 selects the preedit text before compositionupdate. The next
+      // insertCompositionText must replace that range, even if selectionchange
+      // hasn't fired yet.
+      selection.setBaseAndExtent(text, 3, text, 4);
+      compose("compositionupdate", "할");
+      if (reason === "pointer") editor.view.dom.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      if (reason === "missing") selection.removeAllRanges();
+      else selection.collapse(next, 0);
+      editor.view.dom.dispatchEvent(new InputEvent("beforeinput", {
+        bubbles: true, inputType: "insertCompositionText", data: "할", isComposing: true,
+      }));
+      if (reason === "pointer") {
+        expect(selection.focusNode).toBe(next);
+        return;
+      }
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.toString()).toBe("한");
+      text.replaceData(selection.anchorOffset, selection.toString().length, "할");
+      selection.collapse(text, 4);
+      compose("compositionend", "할");
+    });
+    if (reason !== "pointer") expect(editor.getText()).toBe("앞부분할 뒷부분\n\n다음 줄");
+  });
+
+  it.each(["insertParagraph", "insertLineBreak"])("ignores %s without an Enter press while composing", async (inputType) => {
+    await startKoreanInput();
+    const event = new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true });
+    act(() => { editor.view.dom.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.state.selection.from).toBe(5);
+    expect(editor.view.composing).toBe(true);
+  });
+
+  it.each(["paragraph", "br"])("ignores a %s splitting the composing text without a key or beforeinput", async (kind) => {
+    const text = await startKoreanInput();
+    const before = editor.getJSON();
+    await act(async () => {
+      const p = text.parentElement!;
+      const tail = text.splitText(4);
+      if (kind === "paragraph") {
+        const extra = document.createElement("p");
+        extra.appendChild(tail);
+        p.after(extra);
+      } else {
+        tail.before(document.createElement("br"));
+      }
+      window.getSelection()!.collapse(tail, 0);
+    });
+    expect(editor.getJSON()).toEqual(before);
+    expect(editor.view.dom.querySelectorAll("p")).toHaveLength(2);
+    // The native composition range belongs to this exact text node. Replacing
+    // it can make the IME commit the same syllable a second time.
+    expect(editor.view.dom.querySelector("p")!.firstChild).toBe(text);
+    expect(text.data).toBe("앞부분한 뒷부분");
+    expect(window.getSelection()?.anchorNode).toBe(text);
+    expect(window.getSelection()?.anchorOffset).toBe(4);
+    expect(editor.state.selection.from).toBe(5);
+  });
+
+  it.each([false, true])("keeps an intentional Enter immediately after a syllable (shift=%s)", async (shiftKey) => {
+    await startKoreanInput();
+    act(() => {
+      compose("compositionend", "한");
+      editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", keyCode: 13, shiftKey, bubbles: true, cancelable: true,
+      }));
+    });
+    expect(editor.state.doc.childCount).toBe(shiftKey ? 2 : 3);
+    if (shiftKey) expect(editor.state.doc.firstChild!.child(1).type.name).toBe("hardBreak");
+  });
+
+  it("keeps an explicit editor command immediately after composition", async () => {
+    await startKoreanInput();
+    act(() => {
+      compose("compositionend", "한");
+      editor.commands.enter();
+    });
+    expect(editor.state.doc.childCount).toBe(3);
+  });
+
+  it.each([
+    { key: "Enter", keyCode: 229, isComposing: false },
+    { key: "Tab", keyCode: 9, isComposing: true },
+  ])("keeps IME confirmation from invoking $key in the editor or browser", async (key) => {
+    await startKoreanInput();
+    const event = new KeyboardEvent("keydown", { ...key, bubbles: true, cancelable: true });
+    act(() => {
+      if (!key.isComposing) compose("compositionend", "한");
+      editor.view.dom.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.state.doc.childCount).toBe(2);
+    expect(editor.state.selection.from).toBe(5);
+  });
+
+  it.each(["pointer", "arrow", "IME arrow", "idle"])("respects a caret move after %s input", async (reason) => {
+    await startKoreanInput();
+    act(() => {
+      if (reason === "pointer") editor.view.dom.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      compose("compositionend", "한");
+      if (reason === "arrow") {
+        editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", keyCode: 40, bubbles: true }));
+      }
+      if (reason === "IME arrow") {
+        editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", {
+          key: "Process", code: "ArrowDown", keyCode: 229, bubbles: true,
+        }));
+      }
+    });
+    if (reason === "idle") await advance(1_000);
+    act(() => { moveDomCaretToNextLine(); });
+    expect(editor.state.selection.$head.parent.textContent).toBe("다음 줄");
+  });
+
+  it.each(["click away", "other control", "inactive window", "idle"])("does not reclaim focus after %s", async (reason) => {
+    await startKoreanInput();
+    const outside = document.createElement("input");
+    container.appendChild(outside);
+    act(() => {
+      if (reason === "click away") document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      compose("compositionend", "한");
+    });
+    if (reason === "idle") await advance(1_000);
+    act(() => {
+      editor.view.dom.blur();
+      if (reason === "other control") outside.focus();
+      if (reason === "inactive window") vi.mocked(document.hasFocus).mockReturnValue(false);
+    });
+    await advance(32);
+    expect(document.activeElement).toBe(reason === "other control" ? outside : document.body);
+  });
 
   // Each key is followed by an ordinary pause, longer than the old 150 ms settle delay.
   async function type(text: string) {

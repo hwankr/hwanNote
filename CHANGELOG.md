@@ -7,6 +7,16 @@ This project follows [Semantic Versioning](https://semver.org/) and commit messa
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, the note editor keeps the caret in place if WebView2 loses
+  the selection or moves it to another line during Korean text input. A
+  window move or resize near the last keystroke no longer triggers a focus
+  refresh during a pause between syllables.
+- When a save conflict creates a recovery copy, the editor keeps the current
+  text and cursor position throughout the switch, including a syllable
+  still being composed.
+
 ## [0.9.22] - 2026-11-01
 
 ### Fixed
