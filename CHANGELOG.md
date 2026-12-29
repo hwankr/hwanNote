@@ -7,6 +7,8 @@ This project follows [Semantic Versioning](https://semver.org/) and commit messa
 
 ## [Unreleased]
 
+## [0.9.23] - 2026-12-29
+
 ### Fixed
 
 - On Windows, the note editor keeps the caret in place if WebView2 loses
@@ -16,6 +18,13 @@ This project follows [Semantic Versioning](https://semver.org/) and commit messa
 - When a save conflict creates a recovery copy, the editor keeps the current
   text and cursor position throughout the switch, including a syllable
   still being composed.
+
+### Validation note
+
+- Tested new and saved notes in Windows WebView2 with simulated Korean IME
+  input and a mock storage backend. These tests reproduced the cursor and
+  focus failures by triggering selection changes and focus loss. The original
+  intermittent trigger on a physical keyboard remains unconfirmed.
 
 ## [0.9.22] - 2026-11-01
 
