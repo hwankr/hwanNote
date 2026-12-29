@@ -1,7 +1,7 @@
 import type { Editor } from "@tiptap/core";
 
-// Shared lifecycle for giving focus back to an editor (after a popup closes or
-// the split layout changes). The caller decides what is allowed; this module
+// Shared lifecycle for giving focus back to an editor after a popup closes,
+// a layout change or a lost IME caret. The caller decides what is allowed; this module
 // decides when it may run:
 // - Focus only while the document is visible and document.hasFocus() is true.
 //   Otherwise keep the request until the window itself receives focus or the
@@ -20,7 +20,7 @@ import type { Editor } from "@tiptap/core";
 // - Owners can drop requests: all of a document's (a new navigation) or only
 //   those for one editor instance (that editor unmounts).
 // - Listeners and the frame exist only while a request waits.
-// The Windows IME recovery keeps its own pending restore and is not merged in.
+// The Windows window-geometry refresh keeps its own pending restore.
 
 /**
  * What a request may do right now. "allow" focuses the editor (or waits for an
@@ -37,9 +37,10 @@ export interface EditorFocusRequestOptions {
   permission: () => EditorFocusPermission;
   /**
    * When the first attempt runs: "now" in the calling task (a layout effect),
-   * "frame" in the next animation frame (a closing UI may still hold focus).
+   * "microtask" after a blur but before the next key, or "frame" in the
+   * next animation frame (a closing UI may still hold focus).
    */
-  start: "now" | "frame";
+  start: "now" | "microtask" | "frame";
   /** Runs right after the editor is focused, in the same callback. */
   onFocused?: () => void;
 }
@@ -250,7 +251,13 @@ export function requestEditorFocus(editor: Editor, options: EditorFocusRequestOp
     settle();
   }
 
-  if (options.start === "frame") scheduleFrame();
-  else attempt();
+  if (options.start === "microtask") {
+    watchUser();
+    queueMicrotask(attempt);
+  } else if (options.start === "frame") {
+    scheduleFrame();
+  } else {
+    attempt();
+  }
   return request;
 }

@@ -15,6 +15,7 @@ import { type MouseEvent as ReactMouseEvent, useCallback, useEffect, useLayoutEf
 import { TabIndent } from "../extensions/tabIndent";
 import { LinkWithTitle } from "../extensions/linkWithTitle";
 import { ToggleBlock, ToggleContent, ToggleSummary } from "../extensions/toggleBlock";
+import { WindowsIme } from "../extensions/windowsIme";
 import { useI18n } from "../i18n/context";
 import { cancelEditorFocusRequestFor, requestEditorFocus } from "../lib/editorFocusRestore";
 import LinkBubble from "./LinkBubble";
@@ -194,7 +195,8 @@ export default function Editor({
       }),
       TabIndent.configure({
         tabSize
-      })
+      }),
+      WindowsIme
     ],
     coreExtensionOptions: {
       clipboardTextSerializer: {

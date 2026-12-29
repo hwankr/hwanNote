@@ -220,21 +220,23 @@ describe("Windows WebView IME geometry recovery", () => {
     expect(document.activeElement).toBe(editor);
   });
 
-  it("treats text inserted without a key press as typing", async () => {
+  it.each(["beforeinput", "input", "compositionupdate"])("cancels a pending blur on %s alone", async (type) => {
     await install();
     const blur = vi.spyOn(editor, "blur");
     moved();
-    editor.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType: "insertText", data: "가" }));
+    editor.dispatchEvent(type === "compositionupdate"
+      ? new CompositionEvent(type, { bubbles: true, data: "가" })
+      : new InputEvent(type, { bubbles: true, inputType: "insertText", data: "가" }));
     vi.runAllTimers();
     expect(blur).not.toHaveBeenCalled();
     expect(document.activeElement).toBe(editor);
   });
 
-  it("does not refresh when the geometry changes shortly after typing", async () => {
+  it.each([500, 950])("does not refresh when the geometry changes %i ms after typing", async (elapsed) => {
     await install();
     const blur = vi.spyOn(editor, "blur");
     keyDown("a");
-    vi.advanceTimersByTime(500);
+    vi.advanceTimersByTime(elapsed);
     moved();
     vi.runAllTimers();
     expect(blur).not.toHaveBeenCalled();

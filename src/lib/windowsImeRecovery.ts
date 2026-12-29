@@ -10,9 +10,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 // it blurred:
 // - tao reports every WM_WINDOWPOSCHANGED without SWP_NOMOVE as a move, even
 //   when the window stays put. Only a changed position counts as movement.
-// - Input or composition cancels a pending refresh. A due refresh runs only if
-//   there was no input for INPUT_QUIET_MS before it runs, so a geometry change
-//   in a longer pause in typing can still cause one refresh.
+// - Input or composition cancels a pending refresh. A geometry change must
+//   itself follow a quiet period, even if the debounce would expire later.
 // - Once blurred, the editor is refocused in the next task, or earlier on the
 //   next key, pointer press or composition. Restore only while that editor is
 //   connected and no other control has taken focus; while the window is hidden
@@ -42,8 +41,12 @@ function validSelectionOffset(node: Node, offset: number): boolean {
   return offset >= 0 && offset <= length;
 }
 
+export function isWindowsWebView() {
+  return isTauri() && /Windows NT/.test(navigator.userAgent);
+}
+
 export function installWindowsImeRecovery(): () => void {
-  if (!isTauri() || !/Windows NT/.test(navigator.userAgent)) return () => {};
+  if (!isWindowsWebView()) return () => {};
 
   let disposed = false;
   let composing = false;
@@ -126,7 +129,7 @@ export function installWindowsImeRecovery(): () => void {
 
   const geometryChanged = () => {
     // A geometry change during composition happens while the user is typing.
-    if (disposed || composing) return;
+    if (disposed || composing || Date.now() - lastInputAt < INPUT_QUIET_MS) return;
     clearTimeout(settleTimer);
     candidate = focusedNoteEditor();
     settleTimer = candidate ? setTimeout(recover, SETTLE_DELAY_MS) : undefined;
@@ -198,9 +201,11 @@ export function installWindowsImeRecovery(): () => void {
   window.addEventListener("blur", onWindowBlur);
   window.addEventListener("focus", onWindowFocus);
   document.addEventListener("compositionstart", onCompositionStart, true);
+  document.addEventListener("compositionupdate", inputStarted, true);
   document.addEventListener("compositionend", onCompositionEnd, true);
   document.addEventListener("keydown", onKeyDown, true);
   document.addEventListener("beforeinput", inputStarted, true);
+  document.addEventListener("input", inputStarted, true);
   document.addEventListener("pointerdown", onPointerDown, true);
   document.addEventListener("focusin", onFocusIn, true);
   document.addEventListener("visibilitychange", onVisibilityChange);
@@ -228,9 +233,11 @@ export function installWindowsImeRecovery(): () => void {
     window.removeEventListener("blur", onWindowBlur);
     window.removeEventListener("focus", onWindowFocus);
     document.removeEventListener("compositionstart", onCompositionStart, true);
+    document.removeEventListener("compositionupdate", inputStarted, true);
     document.removeEventListener("compositionend", onCompositionEnd, true);
     document.removeEventListener("keydown", onKeyDown, true);
     document.removeEventListener("beforeinput", inputStarted, true);
+    document.removeEventListener("input", inputStarted, true);
     document.removeEventListener("pointerdown", onPointerDown, true);
     document.removeEventListener("focusin", onFocusIn, true);
     document.removeEventListener("visibilitychange", onVisibilityChange);

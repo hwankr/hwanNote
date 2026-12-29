@@ -2,6 +2,7 @@
 
 import type { Editor } from "@tiptap/react";
 import { StrictMode, act } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -414,6 +415,55 @@ describe("App focus with the real editor during autosave", () => {
     expect(currentEditor().view.dom).not.toBe(snapshot.dom);
     expect(currentEditor().getText()).toBe("body of note-a");
     expect(container.querySelector('[data-pane="primary"] .note-editor')?.textContent).toBe("body of note-a");
+  });
+
+  it("never loads the original into a composing editor between the save conflict and the recovery copy", async () => {
+    const library = loadedResult();
+    library.notes[0].markdown = "앞부분 뒷부분\n\n마지막 줄";
+    mocks.loadAll.mockResolvedValueOnce(library);
+    const pendingSave = deferred<ReturnType<typeof savedResult>>();
+    mocks.autoSave.mockReturnValueOnce(pendingSave.promise);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const editor = await renderApp();
+    await selectText(editor, 4);
+    await insertText(editor, "한");
+    await advanceTime(AUTO_SAVE_DELAY_MS);
+    const dom = editor.view.dom;
+    const text = dom.querySelector("p")!.firstChild as Text;
+    await act(async () => {
+      dom.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      text.insertData(4, "그");
+      window.getSelection()!.collapse(text, 5);
+      dom.dispatchEvent(new CompositionEvent("compositionupdate", { data: "그", bubbles: true }));
+    });
+    const snapshot = selectionSnapshot(editor);
+    const changes = vi.fn();
+    editor.on("transaction", ({ transaction }) => {
+      if (transaction.docChanged) changes();
+    });
+
+    await act(async () => {
+      pendingSave.reject(new Error("note_conflict: changed on disk"));
+      // React normally flushes the external store's synchronous update in a
+      // microtask. act alone batches it with the later pane state update.
+      await Promise.resolve();
+      flushSync(() => {});
+    });
+    await flushReactWork();
+
+    expect(changes).not.toHaveBeenCalled();
+    expectSelectionUnchanged(snapshot, container);
+    expect(dom.querySelector("p")!.firstChild).toBe(text);
+    await act(async () => {
+      text.replaceData(4, 1, "글");
+      window.getSelection()!.collapse(text, 5);
+      dom.dispatchEvent(new CompositionEvent("compositionend", { data: "글", bubbles: true }));
+    });
+    const { activeOpenTab } = useNoteStore.getState();
+    expect(activeOpenTab?.id).not.toBe("note-a");
+    expect(activeOpenTab?.plainText).toBe("앞부분한글 뒷부분\n마지막 줄");
+    expect(editor.state.selection.from).toBe(6);
+    expect(document.activeElement).toBe(dom);
   });
 
   it("continues editing the same DOM and selection in a recovery copy after cloud reconnects", async () => {

@@ -12,6 +12,7 @@ import {
   useRef,
   useState
 } from "react";
+import { flushSync } from "react-dom";
 import {
   hwanNote,
   type AutoSaveDirInfo,
@@ -449,19 +450,22 @@ export default function App() {
 
   const preserveRecoveredEditors = useCallback((recoveryIds: ReadonlyMap<string, string>) => {
     if (recoveryIds.size === 0) return;
-    // A recovery copy is the document the user is already editing. Transfer
-    // its React key so saving/reconnecting cannot destroy its DOM or selection.
-    // Give the disk original a different key for a later explicit tab switch.
-    setEditorKeys((previous) => {
-      const next = { ...previous };
-      recoveryIds.forEach((recoveryId, sourceId) => {
-        next[recoveryId] = previous[sourceId] ?? sourceId;
-        next[sourceId] = recoveryId;
+    // Zustand has just queued a synchronous render with the disk original
+    // back under its old ID. Transfer the panes and keys in that same commit.
+    // Otherwise the live editor briefly loads the original and then the draft,
+    // moving the caret to the end and interrupting any IME composition.
+    flushSync(() => {
+      setEditorKeys((previous) => {
+        const next = { ...previous };
+        recoveryIds.forEach((recoveryId, sourceId) => {
+          next[recoveryId] = previous[sourceId] ?? sourceId;
+          next[sourceId] = recoveryId;
+        });
+        return next;
       });
-      return next;
+      setPrimaryTabId((id) => id ? (recoveryIds.get(id) ?? id) : id);
+      setSecondaryTabId((id) => id ? (recoveryIds.get(id) ?? id) : id);
     });
-    setPrimaryTabId((id) => id ? (recoveryIds.get(id) ?? id) : id);
-    setSecondaryTabId((id) => id ? (recoveryIds.get(id) ?? id) : id);
   }, []);
 
   const updateNoteLoadRecovery = useCallback((result: NoteLoadRecoveryState | null) => {
